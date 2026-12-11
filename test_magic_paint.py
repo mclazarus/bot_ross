@@ -206,5 +206,17 @@ class SeedLibraryDataTest(unittest.TestCase):
         self.assertEqual(len(costanza), 1)
 
 
+
+class PickMagicEntryTest(unittest.TestCase):
+    def test_returns_the_text_it_appended(self):
+        prompt, text = magic_paint.pick_magic_entry("a barn", entries=STUB_ENTRIES)
+        self.assertEqual((prompt, text), ("a barn MIXIN", "MIXIN"))
+
+    def test_empty_pool_changes_nothing(self):
+        self.assertEqual(magic_paint.pick_magic_entry("a barn", entries=[]), ("a barn", None))
+
+    def test_blank_entry_changes_nothing(self):
+        self.assertEqual(magic_paint.pick_magic_entry("a barn", entries=[{"id": "x", "text": ""}]), ("a barn", None))
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,14 +52,18 @@ class PromptLogTest(unittest.TestCase):
 
 
 class StoreRotationTest(unittest.TestCase):
-    def test_rotates_out_the_oldest_after_five(self):
+    def test_keeps_ten(self):
+        self.assertEqual(sm.MAX_SLOTS, 10)
+
+    def test_rotates_out_the_oldest_once_full(self):
         store = sm.load_store("/nonexistent/secret.json")
         self.assertEqual(store, {"slots": [], "last_run": None, "generated": 0})
-        for k in range(7):
+        n = sm.MAX_SLOTS + 2
+        for k in range(n):
             store = sm.add_secret(store, f"gag {k}", f"2026-11-{k + 1:02d}T23:30:00-05:00", 5 + k)
-        self.assertEqual([s["text"] for s in store["slots"]], [f"gag {k}" for k in range(2, 7)])
-        self.assertEqual(store["generated"], 7)
-        self.assertEqual(store["slots"][-1]["id"], "secret-20261107")
+        self.assertEqual([s["text"] for s in store["slots"]], [f"gag {k}" for k in range(2, n)])
+        self.assertEqual(store["generated"], n)
+        self.assertEqual(store["slots"][-1]["id"], f"secret-202611{n:02d}")
 
     def test_same_day_ids_stay_unique(self):
         store = sm.add_secret({"slots": []}, "a", "2026-11-07T23:30:00", 5)

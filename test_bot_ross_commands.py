@@ -87,6 +87,8 @@ MAGIC_LIBRARY = [{"id": "test-mixin", "text": MAGIC_TEXT}]
 # contains -- checking this sanitized form too is what makes the filename leg
 # of assertNoMagicLeak capable of failing.
 MAGIC_TEXT_SANITIZED = re.sub(r'[^0-9a-zA-Z]', '_', MAGIC_TEXT)
+# How a used mixin is revealed: behind a Discord spoiler, after the 🪄.
+MAGIC_REVEAL = f"\U0001fa84 ||{MAGIC_TEXT}||"
 
 # Sentinel distinguishing "guild not given" (-> default FakeGuild(1111)) from an
 # explicit guild=None (a DM/no-guild context) in FakeContext/BotTestCase.make_ctx.
@@ -414,44 +416,20 @@ class BotTestCase(unittest.IsolatedAsyncioTestCase):
         with open(bot_ross.DATA_FILE) as f:
             return json.load(f)
 
-    def assertNoMagicLeak(self, channel, skip_description=(), skip_filename=()):
-        """No sent content anywhere, no filename outside `skip_filename`, and no
-        description outside `skip_description`, contains MAGIC_TEXT (filenames
-        are checked against MAGIC_TEXT_SANITIZED too -- see its own comment for
-        why the raw form alone would be a tautology).
-
-        Content must NEVER leak it: it is only ever set explicitly (the bare
-        "printf" tell), so no legitimate exception exists for it. Filename and
-        description are different: do_the_art's NON-quiet path (any first/only
-        segment -- see CLAUDE.md's do_the_art section) sets BOTH the file's name
-        (generate_file_name(prompt)) and the attachment's alt-text description to
-        the full prompt whenever the model has no revised_prompt, which is true
-        for every gpt-image-2 config this bot uses. That is PRE-EXISTING,
-        non-pipe-specific behavior -- it already applies to a magic-free prompt
-        too (see PipeChainTest.test_no_pipe_prompt_is_a_plain_single_generation's
-        description == prompt and filename-prefix assertions) -- so a
-        magic-appended prompt legitimately, unavoidably carries MAGIC_TEXT in
-        BOTH of those fields for that one non-quiet segment. Confirmed
-        empirically against the real (unmodified) do_the_art before writing this
-        helper: `&paint a fox` at rate 1.0 posts a file literally named
-        `a_fox_MAGIC_SENTINEL_TEXT_<rand>.png` with description 'a fox
-        MAGIC-SENTINEL-TEXT'. `skip_filename`/`skip_description` name the
-        SentMessage(s) whose filename/description is expected to carry it for
-        that reason -- callers must pass the SAME segment-1 SentMessage to both,
-        since both fields leak together on that path (this is a pre-existing
-        production secrecy hole in the NON-quiet path, flagged separately; it is
-        not something this test harness can fix). Everywhere else -- every QUIET
-        pipe-segment reveal, which is the actual secrecy mechanism this helper
-        exists to protect -- content, filename, AND description must all stay
-        clean.
-        """
+    def assertNoMagicLeak(self, channel):
+        """MAGIC_TEXT may appear in sent content only inside the 🪄 spoiler
+        (MAGIC_REVEAL), and never in any attachment's filename (raw or as
+        generate_file_name sanitizes it -- see MAGIC_TEXT_SANITIZED) or alt-text
+        description. That holds for every segment: do_the_art builds the filename,
+        alt text and failure line from the prompt with the mixin stripped, so the
+        spoiler is the only place a mixin is ever shown."""
         for msg in channel.sent:
             if msg.content:
-                self.assertNotIn(MAGIC_TEXT, msg.content)
-            if msg.filename and msg not in skip_filename:
+                self.assertNotIn(MAGIC_TEXT, msg.content.replace(MAGIC_REVEAL, ""))
+            if msg.filename:
                 self.assertNotIn(MAGIC_TEXT, msg.filename)
                 self.assertNotIn(MAGIC_TEXT_SANITIZED, msg.filename)
-            if msg.description and msg not in skip_description:
+            if msg.description:
                 self.assertNotIn(MAGIC_TEXT, msg.description)
 
 
@@ -656,14 +634,14 @@ class PipeChainTest(BotTestCase):
         self.assertIsNone(seg2.description)
         self.assertTrue(self.api.generate_calls[0].prompt.endswith(" " + MAGIC_TEXT))
         self.assertTrue(self.api.edit_calls[0].prompt.endswith(" " + MAGIC_TEXT))
-        # See assertNoMagicLeak's own docstring for exactly why segment 1's file
-        # is excluded from BOTH legs here: do_the_art's non-quiet path puts the
-        # full (magic-included) prompt into both the filename and the alt-text
-        # description -- pre-existing, non-pipe-specific behavior, confirmed
-        # empirically against unmodified bot_ross.py, not something this test
-        # can fix. Segment 2 (the quiet pipe segment) is NOT excluded from
-        # either leg -- it is the actual secrecy mechanism under test here.
-        self.assertNoMagicLeak(ctx.channel, skip_description={files[0]}, skip_filename={files[0]})
+        self.assertNoMagicLeak(ctx.channel)
+        # Segment 1's "Generated in" line and segment 2's own timing line each
+        # reveal the mixin behind the spoiler.
+        self.assertTrue(files[0].description and MAGIC_TEXT not in files[0].description)
+        reveals = [t for t in ctx.channel.texts if t.startswith("Generated in ") and t.endswith(MAGIC_REVEAL)]
+        self.assertEqual(len(reveals), 2)
+        self.assertIn("Monthly requests", reveals[0])
+        self.assertNotIn("Monthly requests", reveals[1])
         self.assertEqual(self.read_data().get("magic"), 2)
 
     async def test_flags_only_segment_uses_the_creative_fallback(self):
@@ -1070,6 +1048,85 @@ class RunDailySlotTest(BotTestCase):
         self.assertEqual(data.get("daily_edits"), 1)
 
 
+class MagicRevealTest(BotTestCase):
+    """A used mixin is posted behind a 🪄 spoiler on the "Generated in" line, and
+    nowhere else in plain text."""
+    DAY = date(2026, 3, 3)
+
+    async def test_paint_reveals_the_mixin_on_the_timing_line(self):
+        self.enterContext(mock.patch.object(bot_ross, "MAGIC_PAINT_RATE", 1.0))
+        ctx = self.make_ctx()
+        await cmd("paint")(ctx, prompt="a fox")
+        self.assertIn(QUOTE_SENTINEL + " \U0001f58c️", ctx.channel.texts)
+        last = ctx.channel.texts[-1]
+        self.assertTrue(last.startswith("Generated in "))
+        self.assertIn("Monthly requests: 1", last)
+        self.assertTrue(last.endswith(" | " + MAGIC_REVEAL))
+        self.assertEqual(ctx.channel.files[0].description, "a fox")
+        self.assertNoMagicLeak(ctx.channel)
+
+    async def test_no_magic_no_reveal(self):
+        ctx = self.make_ctx()
+        await cmd("paint")(ctx, prompt="a fox")
+        self.assertFalse(any("\U0001fa84" in t for t in ctx.channel.texts))
+
+    async def test_boring_never_reveals(self):
+        self.enterContext(mock.patch.object(bot_ross, "MAGIC_PAINT_RATE", 1.0))
+        ctx = self.make_ctx()
+        await cmd("xpaint")(ctx, prompt="a fox --boring")
+        self.assertEqual(self.api.generate_calls[0].prompt, "a fox")
+        self.assertFalse(any("\U0001fa84" in t for t in ctx.channel.texts))
+        self.assertIsNone(self.read_data().get("magic"))
+
+    async def test_remix_with_image_only_reveals(self):
+        ctx = self.make_ctx(attachments=[FakeAttachment()])
+        await cmd("remix")(ctx, prompt=None)
+        self.assertTrue(ctx.channel.texts[-1].endswith(" | " + MAGIC_REVEAL))
+        self.assertNoMagicLeak(ctx.channel)
+
+    async def test_failure_keeps_the_mixin_behind_the_spoiler(self):
+        self.enterContext(mock.patch.object(bot_ross, "MAGIC_PAINT_RATE", 1.0))
+        self.api.fail_on = {1}
+        ctx = self.make_ctx()
+        await cmd("paint")(ctx, prompt="a fox")
+        failure = ctx.channel.texts[-1]
+        self.assertTrue(failure.startswith("No painting for: a fox " + MAGIC_REVEAL))
+        self.assertNoMagicLeak(ctx.channel)
+
+    async def test_daily_edit_with_magic_posts_a_timing_line(self):
+        self.enterContext(mock.patch.object(bot_ross, "MAGIC_PAINT_RATE", 1.0))
+        entry = {"id": "lunch", "time": "12:00", "type": "edit", "message": "Lunch {date}",
+                 "edit_prompt": "add soup", "magic": True}
+        channel = FakeChannel()
+        await bot_ross._run_daily_slot(channel, entry, self.DAY)
+        self.assertTrue(channel.texts[0].endswith(" \U0001f58c️"))
+        last = channel.texts[-1]
+        self.assertTrue(last.startswith("Generated in "))
+        self.assertNotIn("Monthly requests", last)
+        self.assertTrue(last.endswith(" | " + MAGIC_REVEAL))
+        self.assertNoMagicLeak(channel)
+
+    async def test_daily_without_magic_stays_quiet(self):
+        entry = {"id": "morning", "time": "07:00", "type": "generate", "message": "Daily for {date}"}
+        channel = FakeChannel()
+        await bot_ross._run_daily_slot(channel, entry, self.DAY)
+        self.assertFalse(any(t.startswith("Generated in ") for t in channel.texts))
+
+    async def test_gif_day_reveals_once_with_the_gif(self):
+        self.enterContext(mock.patch.object(bot_ross, "MAGIC_PAINT_RATE", 1.0))
+        self.enterContext(mock.patch.object(bot_ross, "DAILY_GIF_RATE", 1.0))
+        entry = {"id": "morning", "time": "07:00", "type": "generate", "message": "Daily for {date}", "magic": True}
+        channel = FakeChannel()
+        await bot_ross._run_daily_slot(channel, entry, self.DAY)
+        reveals = [t for t in channel.texts if t.endswith(MAGIC_REVEAL)]
+        self.assertEqual(len(reveals), 1)
+        self.assertNoMagicLeak(channel)
+
+    def test_reveal_cannot_close_the_spoiler_early(self):
+        self.assertEqual(bot_ross._magic_reveal("a || b"), "\U0001fa84 ||a | | b||")
+        self.assertLessEqual(len(bot_ross._magic_reveal("x" * 5000)), bot_ross.MAGIC_REVEAL_LIMIT + 6)
+
+
 # =========================================================================== #
 # J. Magic-management commands
 # =========================================================================== #
@@ -1182,14 +1239,8 @@ class MacroExpansionTest(BotTestCase):
         self.assertIn(QUOTE_SENTINEL + " \U0001f58c️", ctx.channel.texts)
         files = ctx.channel.files
         self.assertEqual(len(files), 1)
-        # Segment 1 here is the ONLY segment (no pipe), and it's the non-quiet
-        # path -- same pre-existing filename+description leak documented on
-        # assertNoMagicLeak and exercised in test_quiet_segment_magic_tell_
-        # without_prompt_leak. There is no quiet segment in this test to prove
-        # clean, so this assertion is now a no-op given the single-message list
-        # -- kept for structural symmetry with the other magic tests, and
-        # because the content leg still fires for real.
-        self.assertNoMagicLeak(ctx.channel, skip_description={files[0]}, skip_filename={files[0]})
+        self.assertNoMagicLeak(ctx.channel)
+        self.assertEqual(files[0].description, "A X, here")
 
 
 # =========================================================================== #

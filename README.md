@@ -36,6 +36,10 @@ Bot Ross is a Discord bot that generates images using OpenAI's image models. Cha
 | `&version` | Which build is running, and its commit |
 | `&changelog [build]` | What changed in this build, or an earlier one |
 
+## Magic
+
+When magic paint fires, the quote gets a 🖌️, and once the image is posted the mixin that was used is revealed behind a spoiler on the timing line: `Generated in 12s | Monthly requests: 34 | 🪄 ||…||`. Pipe steps and the daily image, which have no timing line, get a short `Generated in 41s | 🪄 ||…||` line when magic was used. Bot Ross also writes up to ten secret mixins of his own, one a night from the day's prompts.
+
 ## GIFs, SVGs and `--boring`
 
 `&paint` and its quality variants, `&xpaint`, `&remix`, `&release_image` and `&animate` take:
@@ -123,8 +127,9 @@ through the same size-flags → macro → magic order as any single command, so
 `--res`/`--landscape`/`--portrait`/`;macros` and a magic roll all still work per
 segment. Each chained image is posted as a **reply to the first image** (not the
 previous one), so the whole chain is traversable backward from any link. A magic hit
-on a chain segment surfaces only as a bare 🖌️ on that image's message — the mixin
-text itself stays hidden, same as everywhere else. Only the first segment posts the
+on a chain segment shows a bare 🖌️ on that image's message, followed by a
+`Generated in … | 🪄 ||mixin||` line with the mixin behind a spoiler, same as
+everywhere else. Only the first segment posts the
 usual quote/notices; later segments are quiet except for their own image and any
 size-coercion notice.
 

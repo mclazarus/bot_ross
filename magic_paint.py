@@ -78,12 +78,19 @@ def apply_random_magic_entry(prompt, entries=None, path=None):
     Supply `entries` directly (tests, or an already-loaded list), or `path` to load
     the library fresh from disk. Fails open (returns the unchanged prompt) if the
     library is missing/empty."""
+    return pick_magic_entry(prompt, entries=entries, path=path)[0]
+
+
+def pick_magic_entry(prompt, entries=None, path=None):
+    """Like apply_random_magic_entry, but returns (new_prompt, mixin_text_or_None) so
+    the caller can reveal which mixin was used. None (prompt unchanged) when the
+    library is missing/empty or the picked entry has no text."""
     if entries is None:
         entries = load_magic_library(path) if path is not None else []
     if not entries:
-        return prompt
+        return prompt, None
     text = random.choice(entries).get("text", "")
-    return f"{prompt} {text}" if text else prompt
+    return (f"{prompt} {text}", text) if text else (prompt, None)
 
 
 def maybe_apply_magic_paint(prompt, rate, entries=None, path=None):
