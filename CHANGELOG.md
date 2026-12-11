@@ -4,6 +4,12 @@ Newest first. Every release gets a `## Build N · YYYY-MM-DD` entry, numbered on
 The release's commit is stamped into the image when it's built. Once a build has shipped, its
 heading gets the short commit hash: `## Build N · YYYY-MM-DD · abc1234`.
 
+## Build 16 · 2026-12-11
+- When magic paint sneaks something into a picture, you can now find out what: the mixin
+  is posted behind a spoiler, marked 🪄, on the line that says how long the painting took.
+  It works on every step of a `|` chain and on the image of the day too.
+- Bot Ross now keeps ten secret magic mixins instead of five.
+
 ## Build 15 · 2026-11-09 · fa97a1f
 - `--svg` works with `&remix` and on the last step of a `|` chain, so `&remix make it
   winter --svg` or `&paint a fox | --svg` turns a picture into a vector drawing.

@@ -60,7 +60,7 @@ SVG_MODEL = 'gpt-6-sol'
 DATA_FILE = "data/request_data.json"
 # Person-typed image prompts, for the nightly secret-magic job (see secret_magic.py).
 PROMPT_LOG_FILE = "data/prompt_log.json"
-# The five rotating secret magic mixins.
+# The ten rotating secret magic mixins.
 SECRET_MAGIC_FILE = "data/secret_magic.json"
 
 
@@ -436,9 +436,12 @@ def _magic_pool():
 
 
 def _apply_random_magic_entry(prompt):
+    """Guaranteed mixin. Returns (prompt, mixin_text_or_None): None under --boring or
+    when the pool is empty. The text is passed on to do_the_art as `magic_text` so the
+    mixin can be revealed behind a spoiler once the image is posted."""
     if _boring.get():
-        return prompt
-    return magic_paint.apply_random_magic_entry(prompt, entries=_magic_pool())
+        return prompt, None
+    return magic_paint.pick_magic_entry(prompt, entries=_magic_pool())
 
 
 def _save_magic_library(entries):
@@ -451,12 +454,13 @@ def _seed_magic_library():
 
 def maybe_apply_magic_paint(prompt):
     """Random-roll magic paint at the live MAGIC_PAINT_RATE over the human + secret pool.
-    Only reads the libraries if the roll succeeds. `--boring` (see _boring) never rolls."""
+    Only reads the libraries if the roll succeeds. `--boring` (see _boring) never rolls.
+    Returns (prompt, mixin_text_or_None); the text is truthy exactly when magic applied."""
     if _boring.get():
-        return prompt, False
+        return prompt, None
     if random.random() < MAGIC_PAINT_RATE:
-        return _apply_random_magic_entry(prompt), True
-    return prompt, False
+        return _apply_random_magic_entry(prompt)
+    return prompt, None
 
 
 # Thin wrappers binding macros.py's pure logic to this module's file paths, mirroring
@@ -834,15 +838,13 @@ async def _paint_once(ctx, raw, request_type, model, magic_mode):
     prompt = await expand_prompt_macros(ctx, prompt)
     if _boring.get():
         magic_mode = "none"
+    magic = None
     if magic_mode == "roll":
         prompt, magic = maybe_apply_magic_paint(prompt)
-        await send_quote(ctx, magic)
     elif magic_mode == "always":
-        prompt = _apply_random_magic_entry(prompt)
-        await send_quote(ctx, magic=True)
-    else:
-        await ctx.send(get_random_bob_ross_quote())
-    return await do_the_art(ctx, prompt, request_type, model, size=size)
+        prompt, magic = _apply_random_magic_entry(prompt)
+    await send_quote(ctx, magic)
+    return await do_the_art(ctx, prompt, request_type, model, size=size, magic_text=magic)
 
 
 async def _dpaint_once(ctx, raw):
@@ -1083,7 +1085,7 @@ async def _remix_once(ctx, raw):
         if requested and requested != size:
             await ctx.send(f"Using `{size}` (adjusted from `{requested}` to fit the size limits).")
         await send_quote(ctx, magic)
-        return await do_the_art(ctx, prompt, "remix", IMAGE_MODEL, size=size)
+        return await do_the_art(ctx, prompt, "remix", IMAGE_MODEL, size=size, magic_text=magic)
 
     size, requested = image_size.resolve_edit_size(
         orientation, res_wh, attachments[0].width, attachments[0].height
@@ -1102,11 +1104,10 @@ async def _remix_once(ctx, raw):
         prompt = await expand_prompt_macros(ctx, prompt)
         prompt, magic = maybe_apply_magic_paint(prompt)
     else:
-        prompt = _apply_random_magic_entry(_empty_edit_prompt())
-        magic = not _boring.get()
+        prompt, magic = _apply_random_magic_entry(_empty_edit_prompt())
 
     await send_quote(ctx, magic)
-    return await do_the_art(ctx, prompt, "remix", IMAGE_MODEL, images=images, size=size)
+    return await do_the_art(ctx, prompt, "remix", IMAGE_MODEL, images=images, size=size, magic_text=magic)
 
 
 async def _release_image_once(ctx, raw):
@@ -1311,14 +1312,13 @@ async def _pipe_edit_once(ctx, raw, prev_bytes, anchor, model, magic_mode):
         # through macro expansion; there's no user text to expand.
         prompt = _empty_edit_prompt()
 
-    magic = False
+    magic = None
     if _boring.get():
         magic_mode = "none"
     if magic_mode == "roll":
         prompt, magic = maybe_apply_magic_paint(prompt)
     elif magic_mode == "always":
-        prompt = _apply_random_magic_entry(prompt)
-        magic = True
+        prompt, magic = _apply_random_magic_entry(prompt)
     # magic_mode == "none": never applies magic, matching &hpaint/&mpaint/&lpaint/
     # &dpaint/&release_image's segment-1 stance carried through to their chain edits.
 
@@ -1334,7 +1334,7 @@ async def _pipe_edit_once(ctx, raw, prev_bytes, anchor, model, magic_mode):
 
     result = await do_the_art(
         ctx, prompt, "pipe", model, images=[(prev_bytes, "image/png")], size=size,
-        reply_to=anchor, content=("🖌️" if magic else None), quiet=True,
+        reply_to=anchor, content=("🖌️" if magic else None), quiet=True, magic_text=magic,
     )
     if result and magic:
         # Count at reveal time, same semantic send_quote uses: on a quiet segment
@@ -1672,7 +1672,8 @@ def _upload_limit(ctx):
 
 
 async def do_the_art(ctx, prompt, request_type, model, images=None, size=None,
-                      reply_to=None, content=None, quiet=False, output=None, send=True):
+                      reply_to=None, content=None, quiet=False, output=None, send=True,
+                      magic_text=None):
     # `size` (see image_size.py) is now forwarded on BOTH paths below: fetch_image_edit
     # (images given -- &remix with an attachment, or a pipe chain's edit segments) and
     # fetch_image (generation -- &paint/&hpaint/&mpaint/&lpaint/&xpaint honoring
@@ -1705,6 +1706,11 @@ async def do_the_art(ctx, prompt, request_type, model, images=None, size=None,
     # `send=False` makes the image and counts it but posts nothing (no image, no revised
     # prompt, no trailer); the ArtResult's `message` is None. Used on a GIF day, when the
     # morning still is only the source for the animation and the base for the day's edits.
+    #
+    # `magic_text` is the magic mixin appended to `prompt`, if any. Once the image is
+    # posted it's revealed behind a Discord spoiler on the "Generated in ..." line
+    # (see _magic_reveal). Quiet callers have no such line, so a magic hit gets a short
+    # one of its own ("Generated in ... | 🪄 ||mixin||", no monthly count).
     if output is None:
         output = _output.get()
     kind = output.kind
@@ -1728,7 +1734,12 @@ async def do_the_art(ctx, prompt, request_type, model, images=None, size=None,
         # scheduler/pipes use, but is honored here for correctness).
         # Neutral/feature-agnostic name (not "daily_image_...") -- quiet=True covers
         # both the daily scheduler and chained pipe segments.
-        file_name = generate_file_name(prompt) if not quiet else f"painting_{int(time.time())}.png"
+        # The mixin itself is only ever shown inside the 🪄 spoiler, so the filename,
+        # alt text and failure line all use the prompt without it.
+        shown_prompt = prompt
+        if magic_text and prompt.endswith(magic_text):
+            shown_prompt = prompt[:-len(magic_text)].rstrip()
+        file_name = generate_file_name(shown_prompt) if not quiet else f"painting_{int(time.time())}.png"
         file_name = file_name[:-len(".png")] + "." + output_format.extension(kind)
 
         try:
@@ -1748,7 +1759,7 @@ async def do_the_art(ctx, prompt, request_type, model, images=None, size=None,
             if quiet:
                 description = response['revised_prompt'][:1024] if response['revised_prompt'] else None
             else:
-                description = (response['revised_prompt'] or prompt)[:1024]
+                description = (response['revised_prompt'] or shown_prompt)[:1024]
 
             limit = _upload_limit(ctx)
             if len(image_data) > limit:
@@ -1807,17 +1818,32 @@ async def do_the_art(ctx, prompt, request_type, model, images=None, size=None,
             if request_type == "daily_edit":
                 data['daily_edits'] = data.get('daily_edits', 0) + 1
             save_data(data)
+            reveal = f" | {_magic_reveal(magic_text)}" if magic_text else ""
             if not quiet and send:
-                await ctx.send(f"Generated in {format_duration(elapsed)} | Monthly requests: {data[current_month]}")
+                await ctx.send(f"Generated in {format_duration(elapsed)} | Monthly requests: {data[current_month]}{reveal}")
+            elif send and magic_text:
+                await ctx.send(f"Generated in {format_duration(elapsed)}{reveal}")
             return pipe_chain.ArtResult(sent, image_data, size, elapsed)
         except Exception as e:
             if quiet:
                 await ctx.send(f"No painting this time, exception for this request: {e}")
             else:
-                await ctx.send(f"No painting for: {prompt}, exception for this request: {e}")
+                shown = f"{shown_prompt} {_magic_reveal(magic_text)}" if magic_text else prompt
+                await ctx.send(f"No painting for: {shown}, exception for this request: {e}")
             return False
     finally:
         active_requests -= 1
+
+
+MAGIC_REVEAL_LIMIT = 1500
+
+
+def _magic_reveal(text):
+    """'🪄 ||mixin||': the mixin behind a Discord spoiler. A '||' inside the text would
+    close the spoiler early, so it's broken up; long text is cut to stay well under
+    Discord's 2000-character message limit."""
+    text = text.replace("||", "| |")[:MAGIC_REVEAL_LIMIT]
+    return f"🪄 ||{text}||"
 
 
 def get_edit_model(model):
@@ -2267,18 +2293,21 @@ def _save_daily_image(path, image_bytes):
 DAILY_GIF_PROMPT = "bring this image to life as a short looping animation, keeping its style and subject"
 
 
-async def _animate_daily(ctx, result, day):
+async def _animate_daily(ctx, result, day, magic_text=None):
     """GIF day: animate the (unposted) morning still and post only the GIF. If the
     animation fails, post the still instead so the day still gets its image. One
     attempt, no 2-minute retry delay. Returns True if the GIF was posted."""
     gif = await do_the_art(
         ctx, DAILY_GIF_PROMPT, "daily_gif", IMAGE_MODEL, quiet=True,
         images=[(result.image_bytes, "image/png")], output=output_format.OutputFlags(kind=output_format.GIF),
+        magic_text=magic_text,
     )
     if gif:
         return True
     logger.warning("Daily image: the animated version failed; posting the still instead")
     await ctx.send(file=discord.File(io.BytesIO(result.image_bytes), daily_schedule.daily_image_filename(day)))
+    if magic_text:
+        await ctx.send(f"Generated in {format_duration(result.elapsed)} | {_magic_reveal(magic_text)}")
     return False
 
 
@@ -2297,7 +2326,7 @@ async def _run_daily_slot(channel, entry, day):
         prompt, seed, ver = release_image.build_release_prompt(daily_schedule.seed_source_for(day))
         logger.info(f"Daily image for {day.isoformat()}: seed={seed} v{ver} prompt={prompt}")
 
-        magic = False
+        magic = None
         if entry.get("magic"):
             prompt, magic = maybe_apply_magic_paint(prompt)
 
@@ -2311,13 +2340,15 @@ async def _run_daily_slot(channel, entry, day):
         # it's what the GIF animates and what the day's edit slots work from (the edit
         # endpoint won't take a GIF).
         gif_day = random.random() < DAILY_GIF_RATE
-        result = await _do_the_art_with_retry(ctx, prompt, "daily_image", IMAGE_MODEL, send=not gif_day)
+        # On a GIF day the still isn't posted, so the mixin is revealed with the GIF.
+        result = await _do_the_art_with_retry(ctx, prompt, "daily_image", IMAGE_MODEL, send=not gif_day,
+                                              magic_text=None if gif_day else magic)
         if not result:
             await ctx.send(FAILURE_MESSAGE)
             return
         _save_daily_image(base_path, result.image_bytes)
         if gif_day:
-            await _animate_daily(ctx, result, day)
+            await _animate_daily(ctx, result, day, magic_text=magic)
         return
 
     # entry["type"] == "edit": read today's retained base, recovering it first (no
@@ -2340,7 +2371,7 @@ async def _run_daily_slot(channel, entry, day):
     size = image_size.coerce_generation_size(*dims) if dims else image_size.AUTO
 
     prompt = entry["edit_prompt"]
-    magic = False
+    magic = None
     if entry.get("magic"):
         prompt, magic = maybe_apply_magic_paint(prompt)
 
@@ -2352,7 +2383,7 @@ async def _run_daily_slot(channel, entry, day):
 
     result = await _do_the_art_with_retry(
         ctx, prompt, "daily_edit", IMAGE_MODEL,
-        images=[(png_bytes, "image/png")], size=size,
+        images=[(png_bytes, "image/png")], size=size, magic_text=magic,
     )
     if not result:
         await ctx.send(FAILURE_MESSAGE)
@@ -2404,7 +2435,7 @@ async def daily_image_cmd(ctx):
     prompt, seed, ver = release_image.build_release_prompt(daily_schedule.seed_source_for(day))
     logger.info(f"&daily_image by {ctx.author.name} for {day.isoformat()}: seed={seed} v{ver} prompt={prompt}")
 
-    magic = False
+    magic = None
     if entry and entry.get("magic"):
         prompt, magic = maybe_apply_magic_paint(prompt)
     if magic:
@@ -2412,7 +2443,7 @@ async def daily_image_cmd(ctx):
         _bump_magic_counter()
     await ctx.send(message)
 
-    result = await _do_the_art_with_retry(ctx, prompt, "daily_image", IMAGE_MODEL)
+    result = await _do_the_art_with_retry(ctx, prompt, "daily_image", IMAGE_MODEL, magic_text=magic)
     if not result:
         await ctx.send(FAILURE_MESSAGE)
         return

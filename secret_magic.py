@@ -1,4 +1,4 @@
-"""Secret magic mixins: five rotating mixins written each night from that day's prompts.
+"""Secret magic mixins: ten rotating mixins written each night from that day's prompts.
 
 Pure, like magic_paint.py: no Discord, OpenAI or bot side effects. bot_ross.py binds
 these functions to its data/ paths, its clock, and the chat-completions call.
@@ -22,7 +22,7 @@ from datetime import date, datetime, timedelta
 
 import daily_schedule
 
-MAX_SLOTS = 5
+MAX_SLOTS = 10
 MIN_PROMPTS = 5
 LOG_KEEP_DAYS = 7
 RUN_HOUR, RUN_MINUTE = 23, 30
